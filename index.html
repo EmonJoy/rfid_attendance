@@ -104,7 +104,7 @@
               <ol id="activity-list" class="activity-list"><li class="activity-empty">Waiting for scanner activity…</li></ol>
             </section>
             <section class="bridge-card card">
-              <div class="bridge-card-heading"><span class="bridge-indicator" id="bridge-indicator"></span><strong>Local bridge</strong><button class="icon-button" id="bridge-settings" type="button" aria-label="Set local bridge address">⚙</button></div>
+              <div class="bridge-card-heading"><span class="bridge-indicator" id="bridge-indicator"></span><strong>Local bridge</strong><button class="icon-button" id="bridge-settings" type="button" aria-label="Configure bridge address and access token">⚙</button></div>
               <p id="bridge-address-label">http://127.0.0.1:8765</p>
               <button class="text-button" id="check-bridge" type="button">Check connection <span aria-hidden="true">↗</span></button>
             </section>
@@ -122,6 +122,17 @@
         <label for="register-name">Full name</label><input id="register-name" name="name" maxlength="100" required>
         <label for="register-id">Student ID</label><input id="register-id" name="studentId" maxlength="60" required>
         <div class="dialog-actions"><button class="button button-quiet" type="button" id="cancel-register">Cancel</button><button class="button button-primary" type="submit">Save student</button></div>
+      </form>
+    </dialog>
+    <dialog id="bridge-config-dialog" class="register-dialog bridge-config-dialog">
+      <form id="bridge-config-form" method="dialog">
+        <button class="dialog-close" type="button" id="close-bridge-config" aria-label="Close">×</button>
+        <p class="eyebrow">LOCAL NETWORK ACCESS</p><h2>Connect to the PC bridge</h2>
+        <p class="config-help">Use the LAN URL and access token printed in the Python bridge window. Every device needs this setup once.</p>
+        <label for="bridge-url-input">Bridge URL</label><input id="bridge-url-input" inputmode="url" autocomplete="url" placeholder="http://192.168.1.100:8765" required>
+        <label for="bridge-token-input">Access token</label><input id="bridge-token-input" type="password" autocomplete="current-password" required>
+        <label class="remember-token"><input id="remember-token" type="checkbox"> Remember this token on this device</label>
+        <div class="dialog-actions"><button class="button button-quiet" type="button" id="cancel-bridge-config">Cancel</button><button class="button button-primary" type="submit">Save and connect</button></div>
       </form>
     </dialog>
     <div class="toast-region" id="toast-region" aria-live="polite" aria-atomic="true"></div>

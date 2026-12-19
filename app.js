@@ -1,37 +1,65 @@
 "use strict";
 
-const DEFAULT_BRIDGE = "http://127.0.0.1:8765";
+// ================= FRONTEND BRIDGE CONFIGURATION =================
+// Replace this with the LAN IPv4 address printed by local_bridge.py.
+// The Settings panel can also change the bridge URL separately on each device.
+const DEFAULT_SERVER_IP = "192.168.1.100";
+const BRIDGE_PORT = 8765;
+// ================================================================
+
 const DUPLICATE_WINDOW_MS = 600;
 const POLL_MS = 1200;
 const $ = (selector) => document.querySelector(selector);
 
-function isLoopbackAddress(value) {
+function isPrivateIPv4(hostname) {
+  const parts = hostname.split(".");
+  if (parts.length !== 4 || parts.some((part) => !/^\d{1,3}$/.test(part) || Number(part) > 255)) return false;
+  const [a, b] = parts.map(Number);
+  return a === 10 || a === 192 && b === 168 || a === 172 && b >= 16 && b <= 31 || a === 169 && b === 254;
+}
+
+function isLocalHost(hostname) {
+  return hostname === "localhost" || hostname === "127.0.0.1" || isPrivateIPv4(hostname);
+}
+
+function isAllowedBridgeUrl(value) {
   try {
     const parsed = new URL(value);
-    return ["http:", "https:"].includes(parsed.protocol)
-      && ["localhost", "127.0.0.1", "[::1]"].includes(parsed.hostname.toLowerCase())
-      && parsed.pathname === "/" && !parsed.search && !parsed.hash;
+    return parsed.protocol === "http:" && isLocalHost(parsed.hostname.toLowerCase())
+      && !parsed.username && !parsed.password && parsed.pathname === "/" && !parsed.search && !parsed.hash;
   } catch {
     return false;
   }
 }
 
-let bridgeUrl = (localStorage.getItem("rfidBridgeUrl") || DEFAULT_BRIDGE).replace(/\/$/, "");
-if (!isLoopbackAddress(bridgeUrl)) {
-  bridgeUrl = DEFAULT_BRIDGE;
-  localStorage.setItem("rfidBridgeUrl", bridgeUrl);
+const CURRENTLY_ON_LOCAL_BRIDGE = location.protocol === "http:"
+  && isLocalHost(location.hostname.toLowerCase()) && location.port === String(BRIDGE_PORT);
+const DEFAULT_BRIDGE_URL = CURRENTLY_ON_LOCAL_BRIDGE
+  ? location.origin
+  : `http://${isLocalHost(location.hostname.toLowerCase()) ? location.hostname : DEFAULT_SERVER_IP}:${BRIDGE_PORT}`;
+let bridgeUrl = DEFAULT_BRIDGE_URL.replace(/\/$/, "");
+if (!isAllowedBridgeUrl(bridgeUrl)) {
+  bridgeUrl = DEFAULT_BRIDGE_URL;
 }
+let bridgeToken = sessionStorage.getItem("rfidBridgeToken") || localStorage.getItem("rfidBridgeToken") || "";
 let lastEventId = 0;
 let pollTimer = null;
 let lastUiUid = "";
 let lastUiScanAt = 0;
 let waitingUid = "";
 let lastErrorShown = "";
+let reconnectDelay = POLL_MS;
+let bridgeWasOnline = false;
+let offlineToastShown = false;
+let polling = false;
 
 const els = {
   port: $("#port-select"), connect: $("#connect-button"), disconnect: $("#disconnect-button"),
   caption: $("#connection-caption"), bridgeIndicator: $("#bridge-indicator"), bridgeLabel: $("#bridge-address-label"),
   statusBadge: $("#status-badge"), activeFile: $("#active-file-label"), activityList: $("#activity-list"),
+  bridgeDialog: $("#bridge-config-dialog"), bridgeForm: $("#bridge-config-form"),
+  bridgeUrlInput: $("#bridge-url-input"), bridgeTokenInput: $("#bridge-token-input"),
+  rememberToken: $("#remember-token"),
   entryMode: $("#entry-mode"), attendanceMode: $("#attendance-mode"),
   scanCard: $("#scan-card"), scanState: $("#scan-state-label"), scanTitle: $("#scan-title"),
   scanDescription: $("#scan-description"), scanDetails: $("#scan-details"), scanName: $("#scan-name"),
@@ -43,15 +71,29 @@ const els = {
 };
 
 function api(path, options = {}) {
+  const controller = new AbortController();
+  const timeoutId = window.setTimeout(() => controller.abort(), 4000);
+  const targetAddressSpace = new URL(bridgeUrl).hostname === "localhost"
+    || new URL(bridgeUrl).hostname === "127.0.0.1" ? "loopback" : "local";
   return fetch(`${bridgeUrl}${path}`, {
     ...options,
-    headers: { "Content-Type": "application/json", ...(options.headers || {}) },
+    headers: {
+      "Content-Type": "application/json",
+      ...(bridgeToken ? { Authorization: `Bearer ${bridgeToken}` } : {}),
+      ...(options.headers || {}),
+    },
+    targetAddressSpace,
     cache: "no-store",
+    signal: options.signal || controller.signal,
   }).then(async (response) => {
     const data = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(data.error || `Bridge returned ${response.status}`);
+    if (!response.ok) {
+      const error = new Error(data.error || `Bridge returned ${response.status}`);
+      error.status = response.status;
+      throw error;
+    }
     return data;
-  });
+  }).finally(() => window.clearTimeout(timeoutId));
 }
 
 function post(path, body = {}) {
@@ -67,9 +109,11 @@ function showToast(message, kind = "info") {
 }
 
 function bridgeErrorMessage(error) {
+  if (error?.status === 401) return "Access token was rejected. Open Bridge settings and enter the current token from the PC terminal.";
+  if (error?.status === 403) return "Bridge denied this device. Check the Vercel origin, LAN subnet, and Windows Firewall settings.";
   const text = error?.message || "Could not reach the local bridge.";
-  if (text.includes("Failed to fetch") || text.includes("Load failed")) {
-    return "Local bridge unavailable. Start local_bridge.py and allow this website to access your computer.";
+  if (text.includes("Failed to fetch") || text.includes("Load failed") || text.includes("aborted")) {
+    return "PC bridge unavailable. Check its IP and port, allow this site local-network access, and confirm Wi-Fi/hotspot device isolation is off.";
   }
   return text;
 }
@@ -88,6 +132,7 @@ async function checkBridge(showMessage = false) {
     badgeText.textContent = "Bridge offline";
     els.statusBadge.classList.remove("ready", "connecting", "error");
     els.statusBadge.classList.add("error");
+    if (error?.status === 401 && !els.bridgeDialog.open) openBridgeSettings();
     if (showMessage) showToast(bridgeErrorMessage(error), "error");
     return null;
   }
@@ -232,6 +277,9 @@ function showResult(event) {
   els.scanUid.textContent = event.uid || "—";
   if (event.date || event.time) els.scanTime.textContent = [event.date, event.time].filter(Boolean).join(" ");
   els.scanCard.dataset.state = state;
+  if (waitingUid && waitingUid === event.uid && ["saved", "queued", "already_registered"].includes(event.result)) {
+    dismissRegistration(false);
+  }
   showToast(event.message || title, state === "good" ? "success" : state === "warning" ? "warning" : "error");
   loadRecent();
 }
@@ -249,6 +297,7 @@ function openRegistration(event) {
 async function handleEvent(event) {
   if (event.type === "scan") renderScan(event);
   if (event.type === "registration_required") openRegistration(event);
+  if (event.type === "registration_cancelled" && waitingUid === event.uid) dismissRegistration(false);
   if (event.type === "result") showResult(event);
   if (event.type === "session") {
     updateSession(event);
@@ -303,11 +352,39 @@ async function poll() {
       await handleEvent(event);
     }
     els.bridgeIndicator.classList.add("online");
-  } catch {
+    bridgeWasOnline = true;
+    offlineToastShown = false;
+    reconnectDelay = POLL_MS;
+  } catch (error) {
     els.bridgeIndicator.classList.remove("online");
+    els.caption.textContent = `${bridgeErrorMessage(error)} · retrying`;
+    const badgeText = els.statusBadge.querySelector("span");
+    badgeText.textContent = "Bridge offline";
+    els.statusBadge.classList.remove("ready", "connecting", "error");
+    els.statusBadge.classList.add("error");
+    if (error?.status === 401 && !els.bridgeDialog.open) openBridgeSettings();
+    if (!offlineToastShown) {
+      showToast(bridgeWasOnline ? "Lost the PC bridge connection. Reconnecting automatically…" : bridgeErrorMessage(error), "warning");
+      offlineToastShown = true;
+    }
+    reconnectDelay = Math.min(10000, Math.ceil(reconnectDelay * 1.5));
   } finally {
-    pollTimer = window.setTimeout(poll, POLL_MS);
+    pollTimer = window.setTimeout(poll, reconnectDelay);
   }
+}
+
+function startPolling() {
+  if (polling) return;
+  polling = true;
+  poll();
+}
+
+function openBridgeSettings() {
+  els.bridgeUrlInput.value = bridgeUrl;
+  els.bridgeTokenInput.value = bridgeToken;
+  els.rememberToken.checked = Boolean(localStorage.getItem("rfidBridgeToken"));
+  if (!els.bridgeDialog.open) els.bridgeDialog.showModal();
+  els.bridgeUrlInput.focus();
 }
 
 async function runAction(action, successMessage) {
@@ -332,19 +409,38 @@ $("#clear-activity").addEventListener("click", () => {
   els.activityList.innerHTML = '<li class="activity-empty">Activity log cleared.</li>';
 });
 $("#check-bridge").addEventListener("click", () => checkBridge(true));
-$("#bridge-settings").addEventListener("click", async () => {
-  const proposed = window.prompt("Local bridge address", bridgeUrl);
-  if (!proposed) return;
-  const normalized = proposed.trim().replace(/\/$/, "");
-  try {
-    if (!isLoopbackAddress(normalized)) throw new Error("The bridge address must point to localhost.");
-    bridgeUrl = normalized;
-    localStorage.setItem("rfidBridgeUrl", bridgeUrl);
-    els.bridgeLabel.textContent = bridgeUrl;
-    await checkBridge(true);
-    await loadPorts();
-  } catch (error) {
-    showToast(error.message || "Enter a valid URL.", "error");
+$("#bridge-settings").addEventListener("click", openBridgeSettings);
+$("#close-bridge-config").addEventListener("click", () => els.bridgeDialog.close());
+$("#cancel-bridge-config").addEventListener("click", () => els.bridgeDialog.close());
+els.bridgeForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const proposedUrl = els.bridgeUrlInput.value.trim().replace(/\/$/, "");
+  const proposedToken = els.bridgeTokenInput.value.trim();
+  if (!isAllowedBridgeUrl(proposedUrl)) {
+    showToast("Use the PC's private LAN IP and bridge port, for example http://192.168.x.x:8765.", "error");
+    els.bridgeUrlInput.focus();
+    return;
+  }
+  if (proposedToken.length < 32) {
+    showToast("The access token should be at least 32 characters. Copy it from the PC terminal.", "error");
+    els.bridgeTokenInput.focus();
+    return;
+  }
+  bridgeUrl = proposedUrl;
+  bridgeToken = proposedToken;
+  sessionStorage.setItem("rfidBridgeToken", bridgeToken);
+  if (els.rememberToken.checked) localStorage.setItem("rfidBridgeToken", bridgeToken);
+  else localStorage.removeItem("rfidBridgeToken");
+  els.bridgeLabel.textContent = bridgeUrl;
+  els.bridgeDialog.close();
+  const state = await checkBridge(true);
+  if (state) {
+    await Promise.all([loadPorts(), loadRecent(), loadSessions()]);
+    const events = await api("/api/events").catch(() => ({ events: [] }));
+    if (events.events?.length) lastEventId = Math.max(...events.events.map((item) => item.id));
+    startPolling();
+  } else {
+    openBridgeSettings();
   }
 });
 
@@ -379,27 +475,32 @@ els.registerForm.addEventListener("submit", async (event) => {
   }
 });
 
-function closeRegistration() {
-  if (waitingUid) post("/api/register/cancel", { uid: waitingUid }).catch(() => {});
+function dismissRegistration(cancelRemote = true) {
+  if (cancelRemote && waitingUid) post("/api/register/cancel", { uid: waitingUid }).catch(() => {});
   els.registerDialog.close();
   waitingUid = "";
 }
-$("#close-register").addEventListener("click", closeRegistration);
-$("#cancel-register").addEventListener("click", closeRegistration);
+$("#close-register").addEventListener("click", () => dismissRegistration());
+$("#cancel-register").addEventListener("click", () => dismissRegistration());
 els.registerDialog.addEventListener("cancel", (event) => {
   event.preventDefault();
-  closeRegistration();
+  dismissRegistration();
 });
 
 els.bridgeLabel.textContent = bridgeUrl;
 setModeLook("attendance");
 async function initialize() {
+  els.bridgeLabel.textContent = bridgeUrl;
+  if (!bridgeToken) {
+    openBridgeSettings();
+    return;
+  }
   const [state, eventData] = await Promise.all([
     checkBridge(), api("/api/events").catch(() => ({ events: [] })),
   ]);
   if (eventData.events?.length) lastEventId = Math.max(...eventData.events.map((event) => event.id));
   if (state) await Promise.all([loadPorts(), loadRecent(), loadSessions()]);
-  poll();
+  startPolling();
 }
 if (pollTimer) window.clearTimeout(pollTimer);
 initialize();
