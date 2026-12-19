@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#f4f6f8">
+    <meta name="description" content="Local RFID attendance dashboard for Arduino and Excel.">
+    <title>RFID Attendance &amp; Registry</title>
+    <link rel="stylesheet" href="styles.css">
+    <script src="app.js" defer></script>
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="topbar">
+        <div class="project-brand">
+          <p>MICROPROCESSOR AND EMBEDDED SYSTEMS</p>
+          <h1>RFID Attendance &amp; Registry</h1>
+          <span>Section L, Group 3 · Project</span>
+        </div>
+        <div class="header-status">
+          <span class="status-badge" id="status-badge"><i></i><span>Stopped</span></span>
+          <span class="active-file" id="active-file-label">9600 baud · RFID_Logs.xlsx</span>
+        </div>
+      </header>
+
+      <main>
+        <section class="welcome-row">
+          <div>
+            <p class="eyebrow">ATTENDANCE DASHBOARD</p>
+            <h2>Scanner control</h2>
+            <p class="page-subtitle">Connect your Arduino reader, select a mode, and scan a card.</p>
+          </div>
+          <div class="mode-switch" role="group" aria-label="Scanner mode">
+            <button class="mode-button" id="entry-mode" type="button">Register cards</button>
+            <button class="mode-button active" id="attendance-mode" type="button">Take attendance</button>
+          </div>
+        </section>
+
+        <section class="toolbar card" aria-label="Arduino connection">
+          <div class="connection-copy">
+            <span class="connection-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M8 7V4m8 3V4M6 7h12v6a6 6 0 0 1-12 0V7Zm6 12v2m-4 0h8M4 10H2m20 0h-2"/></svg></span>
+            <div><strong>Arduino reader</strong><span id="connection-caption">Local bridge is not connected</span></div>
+          </div>
+          <div class="connection-actions">
+            <label class="sr-only" for="port-select">Serial port</label>
+            <select id="port-select" aria-label="Serial port"><option value="">Detecting ports…</option></select>
+            <button class="button button-primary" id="connect-button" type="button">Connect reader <span aria-hidden="true">↗</span></button>
+            <button class="button button-quiet hidden" id="disconnect-button" type="button">Disconnect</button>
+          </div>
+        </section>
+
+        <section class="spotlight-row">
+          <article class="scan-banner card" id="scan-card" data-state="idle">
+            <span class="banner-accent"></span>
+            <div class="banner-body">
+              <div class="hero-heading"><span class="live-dot"></span><span id="scan-state-label">IDLE</span></div>
+              <h2 id="scan-title">Connect the reader and scan a card</h2>
+              <p id="scan-description">New cards ask for Name &amp; ID. Registered cards show student details here.</p>
+              <div class="scan-details hidden" id="scan-details">
+                <span><small>STUDENT</small><strong id="scan-name">—</strong></span>
+                <span><small>STUDENT ID</small><strong id="scan-student-id">—</strong></span>
+                <span><small>CARD UID</small><strong class="mono" id="scan-uid">—</strong></span>
+                <span><small>DATE &amp; TIME</small><strong id="scan-time">—</strong></span>
+              </div>
+            </div>
+          </article>
+          <section class="stat-card card"><p class="eyebrow">SERIAL CONNECTION</p><strong>9600</strong><span>BAUD RATE</span></section>
+        </section>
+
+        <div class="layout-grid">
+          <section class="main-column">
+            <section class="recent-section card">
+              <div class="section-heading">
+                <div><p class="eyebrow">THE LATEST</p><h2 id="recent-title">Recent attendance</h2></div>
+                <button class="text-button" id="refresh-button" type="button">Refresh <span aria-hidden="true">↻</span></button>
+              </div>
+              <div class="table-wrap">
+                <table>
+                  <thead><tr><th>STUDENT</th><th>STUDENT ID</th><th>DATE &amp; TIME</th><th>STATUS</th></tr></thead>
+                  <tbody id="recent-body"><tr><td class="empty-row" colspan="4">Connect the local bridge to load records.</td></tr></tbody>
+                </table>
+              </div>
+              <p class="table-note" id="table-note">Records are read from your local Excel workbook.</p>
+            </section>
+          </section>
+
+          <aside class="side-column">
+            <section class="session-card card">
+              <div class="section-heading compact"><div><p class="eyebrow">YOUR CLASS</p><h2>Session details</h2></div><span class="session-icon" aria-hidden="true">✳</span></div>
+              <div class="session-summary" id="session-summary"><span class="session-status"></span><div><strong>No session selected</strong><span>Create or open a session to take attendance.</span></div></div>
+              <form id="session-form" class="session-form">
+                <label for="course-input">Course name</label><input id="course-input" name="course" maxlength="100" placeholder="e.g. Introduction to Biology" required>
+                <label for="section-input">Section</label><input id="section-input" name="section" maxlength="40" placeholder="e.g. Section A" required>
+                <label for="teacher-input">Teacher <span>(optional)</span></label><input id="teacher-input" name="teacher" maxlength="100" placeholder="Your name">
+                <button class="button button-dark button-full" type="submit">Start new session <span aria-hidden="true">→</span></button>
+              </form>
+              <div class="session-divider"><span>OR OPEN RECENT</span></div>
+              <label class="sr-only" for="session-select">Existing session</label>
+              <div class="session-open-row"><select id="session-select"><option value="">No saved sessions found</option></select><button class="button button-outline" id="open-session" type="button">Open</button></div>
+            </section>
+
+            <section class="activity-card card">
+              <div class="section-heading compact"><div><p class="eyebrow">SCANNER EVENTS</p><h2>Live activity log</h2></div><button class="clear-button" id="clear-activity" type="button">Clear</button></div>
+              <ol id="activity-list" class="activity-list"><li class="activity-empty">Waiting for scanner activity…</li></ol>
+            </section>
+            <section class="bridge-card card">
+              <div class="bridge-card-heading"><span class="bridge-indicator" id="bridge-indicator"></span><strong>Local bridge</strong><button class="icon-button" id="bridge-settings" type="button" aria-label="Set local bridge address">⚙</button></div>
+              <p id="bridge-address-label">http://127.0.0.1:8765</p>
+              <button class="text-button" id="check-bridge" type="button">Check connection <span aria-hidden="true">↗</span></button>
+            </section>
+          </aside>
+        </div>
+      </main>
+      <footer><span>RFID ATTENDANCE &amp; REGISTRY <span class="footer-dot">●</span> LOCAL-FIRST</span><span>Arduino · MFRC522 · Excel</span></footer>
+    </div>
+
+    <dialog id="register-dialog" class="register-dialog">
+      <form id="register-form" method="dialog">
+        <button class="dialog-close" type="button" id="close-register" aria-label="Close">×</button>
+        <p class="eyebrow">NEW CARD DETECTED</p><h2>Register this student</h2>
+        <p class="dialog-uid">Card UID <strong class="mono" id="register-uid">—</strong></p>
+        <label for="register-name">Full name</label><input id="register-name" name="name" maxlength="100" required>
+        <label for="register-id">Student ID</label><input id="register-id" name="studentId" maxlength="60" required>
+        <div class="dialog-actions"><button class="button button-quiet" type="button" id="cancel-register">Cancel</button><button class="button button-primary" type="submit">Save student</button></div>
+      </form>
+    </dialog>
+    <div class="toast-region" id="toast-region" aria-live="polite" aria-atomic="true"></div>
+  </body>
+</html>
